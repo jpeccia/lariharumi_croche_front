@@ -49,7 +49,7 @@ export function LoginForm() {
         isAdmin: isAdmin
       };
   
-      setAuth(user, token);
+      setAuth(user, token, response.refreshToken);
   
       trackConversion('login_success', undefined, { isAdmin });
       

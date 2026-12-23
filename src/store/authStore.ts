@@ -5,10 +5,12 @@ import { User } from '../types/user';
 interface AuthState {
   user: User | null;
   token: string | null;
+  refreshToken: string | null;
   isAdmin: boolean;
-  setAuth: (user: User, token: string) => void;
+  setAuth: (user: User, token: string, refreshToken?: string) => void;
   logout: () => void;
   updateToken: (token: string) => void;
+  setTokens: (token: string, refreshToken?: string) => void;
   isTokenValid: () => boolean;
 }
 
@@ -17,12 +19,15 @@ export const useAuthStore = create<AuthState>()(
     (set, get) => ({
       user: null,
       token: null,
+      refreshToken: null,
       isAdmin: false,
-      setAuth: (user, token) => {
-        set({ user, token, isAdmin: user.isAdmin });
+      setAuth: (user, token, refreshToken) => {
+        set({ user, token, refreshToken: refreshToken ?? null, isAdmin: user.isAdmin });
       },
-      logout: () => set({ user: null, token: null, isAdmin: false }),
+      logout: () => set({ user: null, token: null, refreshToken: null, isAdmin: false }),
       updateToken: (token) => set({ token }),
+      setTokens: (token, refreshToken) =>
+        set((state) => ({ token, refreshToken: refreshToken ?? state.refreshToken })),
       isTokenValid: () => {
         const token = get().token;
         if (!token) return false;
@@ -39,7 +44,12 @@ export const useAuthStore = create<AuthState>()(
     }),
     {
       name: 'auth-storage',
-      partialize: (state) => ({ token: state.token, user: state.user, isAdmin: state.isAdmin }),
+      partialize: (state) => ({
+        token: state.token,
+        refreshToken: state.refreshToken,
+        user: state.user,
+        isAdmin: state.isAdmin,
+      }),
     }
   )
 );
