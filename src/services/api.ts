@@ -17,6 +17,8 @@ import { Promotion } from '../types/promotion';
 declare module 'axios' {
   export interface AxiosRequestConfig {
     skipErrorToast?: boolean;
+    // Marca uma requisição que já tentou renovar o token, para evitar loop de refresh.
+    _retry?: boolean;
   }
 }
 
@@ -43,29 +45,92 @@ api.interceptors.request.use((config) => {
   return config;
 });
 
+/**
+ * Renova o par de tokens usando o refresh token guardado.
+ * Usa uma instância axios "crua" (sem interceptors) para evitar recursão,
+ * e compartilha a mesma promessa entre requisições concorrentes para que
+ * um único refresh atenda a todas as chamadas que falharam com 401 ao mesmo tempo.
+ */
+let refreshPromise: Promise<string> | null = null;
+
+async function refreshAccessToken(): Promise<string> {
+  const { refreshToken } = useAuthStore.getState();
+  if (!refreshToken) {
+    throw new Error('Sem refresh token');
+  }
+
+  const response = await axios.post(
+    `${env.VITE_API_BASE_URL}/auth/refresh`,
+    { refreshToken }
+  );
+
+  const newToken: string | undefined = response.data?.token ?? response.data?.accessToken;
+  const newRefreshToken: string | undefined = response.data?.refreshToken;
+  if (!newToken) {
+    throw new Error('Refresh sem token válido');
+  }
+
+  useAuthStore.getState().setTokens(newToken, newRefreshToken);
+  return newToken;
+}
+
 // Interceptor para tratamento de erros (API administrativa)
 api.interceptors.response.use(
   (response) => response,
-  (error) => {
-    const apiError: ApiError = error.response?.data || {
+  async (error: AxiosError) => {
+    const apiError: ApiError = (error.response?.data as ApiError) || {
       code: 'UNKNOWN_ERROR',
       message: error.message || 'Erro na requisição',
       timestamp: new Date().toISOString(),
       retryable: false
     };
 
-    const skipErrorToast = error.config?.skipErrorToast;
+    const originalRequest = error.config;
+    const status = error.response?.status;
+    const skipErrorToast = originalRequest?.skipErrorToast;
 
-    if (error.response?.status === 401) {
+    // Tenta renovar o token automaticamente no 401 (uma vez por requisição),
+    // exceto nas próprias rotas de autenticação (login/refresh), e repete a chamada.
+    const isAuthEndpoint = originalRequest?.url?.includes('/auth/');
+    if (
+      status === 401 &&
+      originalRequest &&
+      !originalRequest._retry &&
+      !isAuthEndpoint &&
+      useAuthStore.getState().refreshToken
+    ) {
+      originalRequest._retry = true;
+      try {
+        refreshPromise = refreshPromise ?? refreshAccessToken();
+        const newToken = await refreshPromise;
+        refreshPromise = null;
+
+        // Garante o token novo no header; o interceptor de request também o
+        // reinjeta a partir do store ao repetir a chamada.
+        if (originalRequest.headers) {
+          originalRequest.headers.Authorization = `Bearer ${newToken}`;
+        }
+        return api(originalRequest);
+      } catch (refreshError) {
+        refreshPromise = null;
+        useAuthStore.getState().logout();
+        if (!skipErrorToast) {
+          showAuthError();
+        }
+        return Promise.reject(refreshError);
+      }
+    }
+
+    if (status === 401) {
       useAuthStore.getState().logout();
       if (!skipErrorToast) {
         showAuthError();
       }
-    } else if (error.response?.status >= 500) {
+    } else if (status !== undefined && status >= 500) {
       if (!skipErrorToast) {
         showServerError();
       }
-    } else if (error.response?.status >= 400) {
+    } else if (status !== undefined && status >= 400) {
       if (!skipErrorToast) {
         showServerError();
       }
@@ -74,7 +139,7 @@ api.interceptors.response.use(
         showNetworkError();
       }
     }
-    
+
     return Promise.reject(new Error(apiError.message || 'Erro na requisição'));
   }
 );
@@ -113,6 +178,9 @@ publicApiInstance.interceptors.response.use(
 // Interface para resposta de login
 interface LoginResponse {
   token: string;
+  accessToken?: string;
+  refreshToken?: string;
+  expiresIn?: number;
   user?: {
     ID: number;
     email: string;
